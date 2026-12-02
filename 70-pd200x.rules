@@ -1,0 +1,3 @@
+# Maono PD200X / PD200XS: lets the logged-in user open the microphone's hidraw node.
+# The number must stay below 73 so uaccess applies the tag.
+KERNEL=="hidraw*", ATTRS{idVendor}=="352f", ATTRS{idProduct}=="0104", TAG+="uaccess"
