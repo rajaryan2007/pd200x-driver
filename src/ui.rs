@@ -3,22 +3,36 @@
 use pd200x_driver::presets::PRESETS;
 use pd200x_driver::protocol::{BAND_COUNT, Band, HPF_BAND, LPF_BAND, LightColor};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Cell, Gauge, Paragraph, Row, Table, TableState, Tabs};
+use ratatui::widgets::canvas::{Canvas, Line as Stroke};
+use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Tabs};
 
 use crate::app::{App, COLUMNS, Field, LIGHT_FIELDS, MIC_FIELDS, Page, Unit, Value, editable};
+use crate::meter::{FLOOR_DB, Meter, TARGET_DB, norm};
 
-/// Bottom of the level meter.
-const METER_FLOOR_DB: f64 = -60.0;
+/// Left parts of a block, empty to full.
+const EIGHTHS: [&str; 8] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+const SCALE: [(f32, &str); 7] = [
+    (-60.0, "-60"),
+    (-48.0, "-48"),
+    (-36.0, "-36"),
+    (-24.0, "-24"),
+    (-12.0, "-12"),
+    (-6.0, "-6"),
+    (0.0, "0"),
+];
+const READOUT_WIDTH: u16 = 24;
 const BAR_WIDTH: usize = 20;
 const UNKNOWN: &str = "…";
 
 pub fn draw(f: &mut Frame, app: &App) {
     let [header, meter, tabs, body, footer] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(3),
+        Constraint::Length(9),
         Constraint::Length(1),
         Constraint::Min(0),
         Constraint::Length(2),
@@ -56,33 +70,129 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(line), area);
 }
 
+/// Level colour: calm green while quiet, bright green in the speech target, then yellow, orange and red.
+fn level_color(db: f32) -> Color {
+    const STOPS: [(f32, (u8, u8, u8)); 6] = [
+        (FLOOR_DB, (40, 110, 80)),
+        (-30.0, (50, 190, 120)),
+        (-12.0, (90, 220, 90)),
+        (-6.0, (235, 215, 60)),
+        (-3.0, (250, 140, 40)),
+        (0.0, (240, 50, 50)),
+    ];
+    let db = db.clamp(FLOOR_DB, 0.0);
+    let i = STOPS
+        .iter()
+        .position(|&(at, _)| at >= db)
+        .unwrap_or(STOPS.len() - 1)
+        .max(1);
+    let ((from, a), (to, b)) = (STOPS[i - 1], STOPS[i]);
+    let t = (db - from) / (to - from);
+    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+}
+
 fn draw_meter(f: &mut Frame, area: Rect, app: &App) {
+    let meter = &app.meter;
     let muted = app.settings.mute() == Some(true);
-    let title = if muted { " Level · muted " } else { " Level " };
-    let block = Block::bordered().title(title);
-    let Some(level) = app.level else {
-        f.render_widget(Paragraph::new(UNKNOWN).block(block), area);
-        return;
+    let state = match meter.last() {
+        _ if muted => Span::styled(" ✕ muted ", Style::new().red().bold()),
+        None => Span::styled(" waiting for the microphone ", Style::new().dark_gray()),
+        Some(_) if meter.speaking() => Span::styled(" ● speaking ", Style::new().green().bold()),
+        Some(_) => Span::styled(" ○ quiet ", Style::new().dark_gray()),
     };
-    let db = f64::from(level) / 10.0;
-    let color = match db {
-        _ if muted => Color::DarkGray,
-        d if d > -1.0 => Color::Red,
-        d if d > -6.0 => Color::Yellow,
-        // The target zone for speech.
-        d if d >= -12.0 => Color::Green,
-        _ => Color::Cyan,
-    };
-    let mut label = format!("{db:.1} dBFS");
-    if let Some((peak, _)) = app.peak {
-        label += &format!("   peak {:.1}", f64::from(peak) / 10.0);
+    let block = Block::bordered()
+        .title(" Level ")
+        .title(Line::from(state).right_aligned());
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let [bar_row, scale_row, wave] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    let columns = Layout::horizontal([Constraint::Min(10), Constraint::Length(READOUT_WIDTH)]);
+    let [bar, readout] = columns.areas(bar_row);
+    let [scale, _] = columns.areas(scale_row);
+
+    draw_bar(f.buffer_mut(), bar, meter, muted);
+    draw_scale(f.buffer_mut(), scale);
+    if meter.last().is_some() {
+        let color = if muted {
+            Color::DarkGray
+        } else {
+            level_color(meter.shown())
+        };
+        let text = Line::from(vec![
+            Span::styled(format!("{:>7.1} dB", meter.shown()), Style::new().fg(color).bold()),
+            Span::styled(format!("  peak {:>5.1}", meter.peak()), Style::new().dark_gray()),
+        ]);
+        f.render_widget(Paragraph::new(text), readout);
     }
-    let gauge = Gauge::default()
-        .block(block)
-        .gauge_style(Style::new().fg(color))
-        .ratio(((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0))
-        .label(label);
-    f.render_widget(gauge, area);
+    draw_wave(f, wave, meter, muted);
+}
+
+/// Gradient bar with sub-cell resolution, a peak marker and the speech target marked on the track.
+fn draw_bar(buf: &mut Buffer, area: Rect, meter: &Meter, muted: bool) {
+    let width = f32::from(area.width);
+    let fill = norm(meter.shown()) * width;
+    let peak_x = (norm(meter.peak()) * width).min(width - 1.0) as u16;
+    let show_peak = meter.last().is_some() && meter.peak() > FLOOR_DB && f32::from(peak_x) >= fill;
+    for x in 0..area.width {
+        let start = f32::from(x);
+        let db = FLOOR_DB + (start + 0.5) / width * -FLOOR_DB;
+        let color = if muted { Color::DarkGray } else { level_color(db) };
+        let cell = &mut buf[(area.x + x, area.y)];
+        let part = ((fill - start).clamp(0.0, 1.0) * 8.0) as usize;
+        if part >= 8 {
+            cell.set_symbol("█").set_fg(color);
+        } else if part > 0 {
+            cell.set_symbol(EIGHTHS[part]).set_fg(color);
+        } else if show_peak && x == peak_x {
+            let peak_color = if muted {
+                Color::DarkGray
+            } else {
+                level_color(meter.peak())
+            };
+            cell.set_symbol("┃").set_fg(peak_color);
+        } else if (TARGET_DB.0..=TARGET_DB.1).contains(&db) {
+            cell.set_symbol("━").set_fg(Color::Rgb(40, 90, 40));
+        } else {
+            cell.set_symbol("─").set_fg(Color::DarkGray);
+        }
+    }
+}
+
+fn draw_scale(buf: &mut Buffer, area: Rect) {
+    let width = f32::from(area.width);
+    for (db, label) in SCALE {
+        let len = label.len() as u16;
+        let x = ((norm(db) * width) as u16).min(area.width.saturating_sub(len));
+        let style = if (TARGET_DB.0..=TARGET_DB.1).contains(&db) {
+            Style::new().green()
+        } else {
+            Style::new().dark_gray()
+        };
+        buf.set_string(area.x + x, area.y, label, style);
+    }
+}
+
+/// Scrolling, mirrored level history: newest on the right, a flat line in silence.
+fn draw_wave(f: &mut Frame, area: Rect, meter: &Meter, muted: bool) {
+    // Braille has two dots per cell horizontally.
+    let samples = usize::from(area.width) * 2;
+    let canvas = Canvas::default()
+        .marker(Marker::Braille)
+        .x_bounds([0.0, samples as f64])
+        .y_bounds([-1.0, 1.0])
+        .paint(|ctx| {
+            for (i, db) in meter.history().take(samples).enumerate() {
+                let x = (samples - i) as f64 - 0.5;
+                // Lifts the quiet end so normal speech fills more than a third of the height.
+                let v = f64::from(norm(db)).powf(0.6);
+                let color = if muted { Color::DarkGray } else { level_color(db) };
+                ctx.draw(&Stroke::new(x, -v, x, v, color));
+            }
+        });
+    f.render_widget(canvas, area);
 }
 
 fn bar(value: i32, min: i32, max: i32) -> String {
@@ -252,4 +362,3 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let lines = vec![Line::from(app.status.as_str()).dark_gray(), Line::from(keys).italic()];
     f.render_widget(Paragraph::new(lines), area);
 }
-

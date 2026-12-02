@@ -1,4 +1,5 @@
 mod app;
+mod meter;
 mod ui;
 
 use std::io;
@@ -9,8 +10,8 @@ use ratatui::crossterm::event::{self, Event};
 
 use crate::app::App;
 
-/// Redraw interval; the level meter updates about 18 times a second.
-const FRAME: Duration = Duration::from_millis(50);
+/// Redraw interval, fast enough for the meter animation to look smooth.
+const FRAME: Duration = Duration::from_millis(33);
 
 fn main() -> io::Result<()> {
     let mut terminal = ratatui::init();

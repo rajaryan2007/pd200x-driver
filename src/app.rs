@@ -12,9 +12,10 @@ use pd200x_driver::protocol::{
 use pd200x_driver::settings::{Change, Settings, queryable};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::meter::Meter;
+
 const RECONNECT_EVERY: Duration = Duration::from_secs(1);
 const POLL_EVERY: Duration = Duration::from_secs(1);
-const PEAK_HOLD: Duration = Duration::from_millis(1500);
 /// Settings the button and the knob on the microphone can change behind our back.
 const POLLED: [u16; 4] = [reg::MUTE, reg::GAIN, reg::HEADPHONE_VOLUME, reg::MONITOR];
 
@@ -284,9 +285,7 @@ pub struct App {
     /// On the EQ page row 0 is the preset, rows 1… are the bands.
     pub row: usize,
     pub column: usize,
-    /// Level in tenths of a dBFS.
-    pub level: Option<i16>,
-    pub peak: Option<(i16, Instant)>,
+    pub meter: Meter,
     next_connect: Instant,
     next_poll: Instant,
     pub quit: bool,
@@ -301,8 +300,7 @@ impl App {
             page: Page::Mic,
             row: 0,
             column: 0,
-            level: None,
-            peak: None,
+            meter: Meter::new(now),
             next_connect: now,
             next_poll: now,
             quit: false,
@@ -331,9 +329,7 @@ impl App {
             }
             self.next_poll = now + POLL_EVERY;
         }
-        if self.peak.is_some_and(|(_, at)| now.duration_since(at) > PEAK_HOLD) {
-            self.peak = self.level.map(|l| (l, now));
-        }
+        self.meter.tick(now);
     }
 
     fn connect(&mut self, now: Instant) {
@@ -357,8 +353,7 @@ impl App {
     fn disconnect(&mut self, reason: String, now: Instant) {
         self.conn = None;
         self.settings = Settings::default();
-        self.level = None;
-        self.peak = None;
+        self.meter = Meter::new(now);
         self.status = reason;
         self.next_connect = now + RECONNECT_EVERY;
     }
@@ -366,19 +361,14 @@ impl App {
     fn drain(&mut self, now: Instant) {
         while let Some(conn) = &self.conn {
             match conn.events.try_recv() {
-                Ok(Event::Report(r)) if r.register == reg::LEVEL => self.on_level(decode_db10(r.value), now),
+                Ok(Event::Report(r)) if r.register == reg::LEVEL => {
+                    self.meter.report(f32::from(decode_db10(r.value)) / 10.0, now)
+                }
                 Ok(Event::Report(r)) => self.settings.update(r),
                 Ok(Event::Lost(e)) => return self.disconnect(format!("Connection lost: {e}"), now),
                 Err(TryRecvError::Disconnected) => return self.disconnect("Connection lost".into(), now),
                 Err(TryRecvError::Empty) => return,
             }
-        }
-    }
-
-    fn on_level(&mut self, db10: i16, now: Instant) {
-        self.level = Some(db10);
-        if self.peak.is_none_or(|(peak, _)| db10 >= peak) {
-            self.peak = Some((db10, now));
         }
     }
 
