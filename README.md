@@ -3,6 +3,12 @@
 A terminal app for the **Maono PD200X / PD200XS** USB microphone on Linux, written in Rust.
 It sets everything MAONO Link sets on Windows, right from your terminal.
 
+![pd200x-driver: mic settings next to a drawing of the PD200X with its ring light](assets/mic.png)
+
+| EQ profiles and bands | Ring light |
+| --- | --- |
+| ![EQ page](assets/eq.png) | ![Light page](assets/light.png) |
+
 ## Features
 
 - **Mic:** gain, mute, headphone monitoring and volume, noise cancellation (40 levels), compressor, limiter
