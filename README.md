@@ -35,8 +35,8 @@ cargo run --release
 | `q` / `Esc` | quit |
 
 The microphone stores its settings itself, so the program does not need to keep running.
-`…` means the microphone has not reported a value yet. The light linkage cannot be read back
-and only shows after you set it.
+`…` means the microphone has not reported a value yet. "Light off while muted" cannot be read
+back and only shows after you set it.
 
 ## Protocol
 

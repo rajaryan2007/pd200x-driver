@@ -114,7 +114,7 @@ impl Field {
             Self::Light => "Light",
             Self::Brightness => "Brightness",
             Self::Color => "Colour",
-            Self::Linkage => "Light linkage",
+            Self::Linkage => "Light off while muted",
         }
     }
 
