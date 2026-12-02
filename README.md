@@ -29,11 +29,15 @@ sudo cp 70-pd200x.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-## Run
+## Install
 
 ```sh
-cargo run --release
+cargo install --path .
+cp pd200x.desktop ~/.local/share/applications/   # optional: show it in your app launcher
 ```
+
+Then run `pd200x` from any terminal, or open **PD200X** from your app launcher.
+Settings live on the microphone itself, so nothing has to keep running in the background.
 
 | Key | Action |
 | --- | --- |

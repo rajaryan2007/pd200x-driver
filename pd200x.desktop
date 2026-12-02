@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PD200X
+GenericName=Microphone Control
+Comment=Gain, EQ, noise cancellation and ring light of the Maono PD200X
+Exec=pd200x
+Icon=audio-input-microphone
+Terminal=true
+Categories=Settings;HardwareSettings;
+Keywords=maono;mic;microphone;eq;rgb;light;
