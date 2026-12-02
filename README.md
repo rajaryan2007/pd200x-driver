@@ -1,15 +1,22 @@
 # pd200x-driver
 
-Terminal control panel for the Maono PD200X / PD200XS USB microphone (`352f:0104`) on Linux,
-covering what MAONO Link sets on Windows: gain, mute, headphone monitoring, noise cancellation,
-compressor, limiter, EQ presets and the 7-band EQ, and the ring light. It also shows the live level,
-and on wide terminals a drawing of the microphone with its ring light in the current colour.
+A terminal app for the **Maono PD200X / PD200XS** USB microphone on Linux, written in Rust.
+It sets everything MAONO Link sets on Windows, right from your terminal.
 
-It talks to the microphone through `/dev/hidraw*`; no kernel module or libusb is needed.
+## Features
+
+- **Mic:** gain, mute, headphone monitoring and volume, noise cancellation (40 levels), compressor, limiter
+- **EQ:** the 8 MAONO profiles (Flat, Low cut, Mid boost, Bright, Natural, Classic, Deep, …) and the 7-band EQ
+- **Light:** ring light on/off, brightness, 9 colours, light off while muted
+- **Live level:** meter with peak hold and a scrolling voice wave
+- **Mic drawing:** on wide terminals, the mic with its ring light in your current colour
+
+It reads the settings from the microphone when it connects and reconnects when you replug it.
+The microphone stores everything itself, so the app does not need to keep running.
 
 ## Setup
 
-Allow your user to open the microphone's hidraw node, then replug it:
+Let your user access the microphone, then replug it:
 
 ```sh
 sudo cp 70-pd200x.rules /etc/udev/rules.d/
@@ -24,21 +31,15 @@ cargo run --release
 
 | Key | Action |
 | --- | --- |
-| `Tab` / `Shift+Tab`, `1`–`3` | switch page (Mic, EQ, Light) |
-| `↑` `↓` / `k` `j` | select row |
-| `←` `→` / `h` `l` | adjust value; on EQ bands, select column |
-| `Shift+←` `Shift+→`, `PgUp` `PgDn` | big step |
-| `+` `-` | adjust value |
-| `Space` / `Enter` | toggle |
+| `Tab`, `1` `2` `3` | switch page (Mic, EQ, Light) |
+| `↑` `↓` | select row |
+| `←` `→` | change value (`Shift` for big steps); on EQ bands, pick a column |
+| `+` `-`, `PgUp` `PgDn` | change value, small or big step |
+| `Space` | toggle |
 | `m` | mute / unmute |
-| `r` | read all settings from the microphone again |
-| `q` / `Esc` | quit |
+| `r` | read settings again |
+| `q` | quit |
 
-The microphone stores its settings itself, so the program does not need to keep running.
-`…` means the microphone has not reported a value yet. "Light off while muted" cannot be read
-back and only shows after you set it.
+## Credits
 
-## Protocol
-
-Register map, packet layout and EQ presets come from the MAONO Link USB captures published by
-[advnpzn/pd200x](https://github.com/advnpzn/pd200x) (MIT).
+The USB protocol and the EQ profiles come from [advnpzn/pd200x](https://github.com/advnpzn/pd200x) (MIT).
