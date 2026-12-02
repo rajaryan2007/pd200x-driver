@@ -1,5 +1,6 @@
 mod app;
 mod meter;
+mod picture;
 mod ui;
 
 use std::io;

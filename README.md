@@ -2,7 +2,8 @@
 
 Terminal control panel for the Maono PD200X / PD200XS USB microphone (`352f:0104`) on Linux,
 covering what MAONO Link sets on Windows: gain, mute, headphone monitoring, noise cancellation,
-compressor, limiter, EQ presets and the 7-band EQ, and the ring light. It also shows the live level.
+compressor, limiter, EQ presets and the 7-band EQ, and the ring light. It also shows the live level,
+and on wide terminals a drawing of the microphone with its ring light in the current colour.
 
 It talks to the microphone through `/dev/hidraw*`; no kernel module or libusb is needed.
 

@@ -286,6 +286,9 @@ pub struct App {
     pub row: usize,
     pub column: usize,
     pub meter: Meter,
+    started: Instant,
+    /// Seconds since start, for animations.
+    pub time: f32,
     next_connect: Instant,
     next_poll: Instant,
     pub quit: bool,
@@ -301,6 +304,8 @@ impl App {
             row: 0,
             column: 0,
             meter: Meter::new(now),
+            started: now,
+            time: 0.0,
             next_connect: now,
             next_poll: now,
             quit: false,
@@ -330,6 +335,7 @@ impl App {
             self.next_poll = now + POLL_EVERY;
         }
         self.meter.tick(now);
+        self.time = now.duration_since(self.started).as_secs_f32();
     }
 
     fn connect(&mut self, now: Instant) {

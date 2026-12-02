@@ -13,6 +13,7 @@ use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Tabs};
 
 use crate::app::{App, COLUMNS, Field, LIGHT_FIELDS, MIC_FIELDS, Page, Unit, Value, editable};
 use crate::meter::{FLOOR_DB, Meter, TARGET_DB, norm};
+use crate::picture::{self, Look, Ring, light_rgb};
 
 /// Left parts of a block, empty to full.
 const EIGHTHS: [&str; 8] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
@@ -28,19 +29,33 @@ const SCALE: [(f32, &str); 7] = [
 const READOUT_WIDTH: u16 = 24;
 const BAR_WIDTH: usize = 20;
 const UNKNOWN: &str = "…";
+/// Narrower terminals leave the picture out and give the settings the whole width.
+const PICTURE_MIN_WIDTH: u16 = 110;
+const PICTURE_MIN_HEIGHT: u16 = 14;
+/// Selected rows; a fixed colour, because palette greys differ wildly between terminal themes.
+const HIGHLIGHT: Color = Color::Rgb(48, 54, 72);
 
 pub fn draw(f: &mut Frame, app: &App) {
-    let [header, meter, tabs, body, footer] = Layout::vertical([
+    let area = f.area();
+    let meter_height = (area.height / 4).clamp(9, 18);
+    let [header, meter, main, footer] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(9),
-        Constraint::Length(1),
+        Constraint::Length(meter_height),
         Constraint::Min(0),
         Constraint::Length(2),
     ])
-    .areas(f.area());
+    .areas(area);
 
     draw_header(f, header, app);
     draw_meter(f, meter, app);
+    let panel = if main.width >= PICTURE_MIN_WIDTH && main.height >= PICTURE_MIN_HEIGHT {
+        let [picture, panel] = Layout::horizontal([Constraint::Percentage(45), Constraint::Min(0)]).areas(main);
+        draw_picture(f, picture, app);
+        panel
+    } else {
+        main
+    };
+    let [tabs, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(panel);
     let selected = Page::ALL.iter().position(|&p| p == app.page).unwrap_or(0);
     let titles = Page::ALL
         .iter()
@@ -49,7 +64,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     f.render_widget(
         Tabs::new(titles)
             .select(selected)
-            .highlight_style(Style::new().reversed()),
+            .highlight_style(Style::new().reversed().bold()),
         tabs,
     );
     match app.page {
@@ -58,6 +73,60 @@ pub fn draw(f: &mut Frame, app: &App) {
         Page::Light => draw_fields(f, body, app, &LIGHT_FIELDS),
     }
     draw_footer(f, footer, app);
+}
+
+/// What the picture should show, from the settings the microphone reported.
+fn look(app: &App) -> Look {
+    let s = &app.settings;
+    let muted = s.mute() == Some(true);
+    // With the linkage on, the microphone turns its light off while muted.
+    let lit = s.light() == Some(true) && !(muted && s.linkage() == Some(true));
+    let ring = lit.then(|| Ring {
+        color: s.color().unwrap_or(LightColor::White),
+        brightness: f32::from(s.brightness().unwrap_or(100)) / 100.0,
+    });
+    // Silent below about −48 dB, full waves from about −18 dB.
+    let voice = match app.meter.last() {
+        Some(_) => ((norm(app.meter.shown()) - 0.2) / 0.5).clamp(0.0, 1.0),
+        None => 0.0,
+    };
+    Look {
+        ring,
+        muted,
+        voice,
+        time: app.time,
+    }
+}
+
+fn swatch_rgb(c: LightColor, time: f32) -> picture::Rgb {
+    match c {
+        LightColor::Rainbow => picture::hue(time * 0.15),
+        c => light_rgb(c),
+    }
+}
+
+fn draw_picture(f: &mut Frame, area: Rect, app: &App) {
+    let block = Block::bordered().title(" PD200X ");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let [picture_area, caption_area] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    let look = look(app);
+    picture::draw(f.buffer_mut(), picture_area, &look);
+
+    let s = &app.settings;
+    let caption = match look.ring {
+        _ if !app.connected() => Line::from("not connected").dark_gray(),
+        Some(ring) => Line::from(vec![
+            Span::styled(
+                ring.color.name(),
+                Style::new().fg(swatch_rgb(ring.color, app.time).color()).bold(),
+            ),
+            format!(" · {:.0} %", ring.brightness * 100.0).into(),
+        ]),
+        None if s.light() == Some(true) => Line::from("light off while muted").dark_gray(),
+        None => Line::from("light off").dark_gray(),
+    };
+    f.render_widget(Paragraph::new(caption).centered(), caption_area);
 }
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
@@ -201,18 +270,20 @@ fn bar(value: i32, min: i32, max: i32) -> String {
     "█".repeat(filled) + &"░".repeat(BAR_WIDTH - filled)
 }
 
-fn color_of(c: LightColor) -> Color {
-    match c {
-        LightColor::White => Color::White,
-        LightColor::Red => Color::Red,
-        LightColor::Orange => Color::Rgb(255, 140, 0),
-        LightColor::Yellow => Color::Yellow,
-        LightColor::Green => Color::Green,
-        LightColor::Cyan => Color::Cyan,
-        LightColor::Blue => Color::Blue,
-        LightColor::Purple => Color::Magenta,
-        LightColor::Rainbow => Color::LightMagenta,
-    }
+fn swatches(selected: LightColor, time: f32) -> Line<'static> {
+    let mut spans: Vec<Span> = LightColor::ALL
+        .iter()
+        .map(|&c| {
+            let style = Style::new().fg(swatch_rgb(c, time).color());
+            if c == selected {
+                Span::styled("[●]", style.bold())
+            } else {
+                Span::styled(" ● ", style)
+            }
+        })
+        .collect();
+    spans.push(format!("  {}", selected.name()).bold());
+    Line::from(spans)
 }
 
 fn flag(on: bool) -> Span<'static> {
@@ -241,11 +312,7 @@ fn value_line(field: Field, app: &App) -> Line<'static> {
                 format!(" {text}").into(),
             ])
         }
-        Value::Color(Some(c)) => Line::from(vec![
-            "◀ ".into(),
-            Span::styled(c.name(), Style::new().fg(color_of(c)).bold()),
-            " ▶".into(),
-        ]),
+        Value::Color(Some(c)) => swatches(c, app.time),
         Value::Flag(None) | Value::Number { value: None, .. } | Value::Color(None) => UNKNOWN.into(),
     }
 }
@@ -256,7 +323,7 @@ fn draw_fields(f: &mut Frame, area: Rect, app: &App, fields: &[Field]) {
         .map(|&field| Row::new([Cell::from(field.label()), Cell::from(value_line(field, app))]));
     let table = Table::new(rows, [Constraint::Length(30), Constraint::Min(0)])
         .block(Block::bordered().title(format!(" {} ", app.page.title())))
-        .row_highlight_style(Style::new().bg(Color::DarkGray))
+        .row_highlight_style(Style::new().bg(HIGHLIGHT).bold())
         .highlight_symbol("▶ ");
     let mut state = TableState::default().with_selected(Some(app.row));
     f.render_stateful_widget(table, area, &mut state);
@@ -314,7 +381,7 @@ fn draw_eq(f: &mut Frame, area: Rect, app: &App) {
     };
     let mut line = Line::from(vec!["  Preset  ".into(), "◀ ".into(), preset.bold(), " ▶".into()]);
     if app.row == 0 {
-        line = line.style(Style::new().bg(Color::DarkGray));
+        line = line.style(Style::new().bg(HIGHLIGHT).bold());
     }
     f.render_widget(Paragraph::new(line), preset_area);
 
@@ -347,7 +414,7 @@ fn draw_eq(f: &mut Frame, area: Rect, app: &App) {
     ];
     let table = Table::new(rows, widths)
         .header(header)
-        .row_highlight_style(Style::new().bg(Color::DarkGray))
+        .row_highlight_style(Style::new().bg(HIGHLIGHT).bold())
         .highlight_symbol("▶ ");
     let mut state = TableState::default().with_selected(selected);
     f.render_stateful_widget(table, table_area, &mut state);
